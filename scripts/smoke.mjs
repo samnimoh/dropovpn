@@ -73,5 +73,22 @@ try {
   assert.equal((await window.evaluate(() => window.dropovpn.snapshot())).profiles.length, 1);
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), false);
-  console.log('Electron smoke test passed: import, OS-encrypted storage, sign-in dialog, rename/remove, settings, mesh and public URL pages, tray, navigation, context isolation.');
-} finally { await app.close(); fs.rmSync(directory, { recursive: true, force: true }); }
+  // The Dock icon brings a hidden window back.
+  await app.evaluate(({ app }) => { app.emit('activate'); });
+  assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), true);
+
+  // A main process error goes to a log rather than an error dialog.
+  await app.evaluate(() => { process.emit('uncaughtException', new Error('Smoke test error')); });
+  assert.match(fs.readFileSync(path.join(directory, 'errors.log'), 'utf8'), /Smoke test error/);
+  await window.evaluate(() => { setTimeout(() => { throw new Error('Window smoke error'); }); });
+  await window.waitForTimeout(500);
+  assert.match(fs.readFileSync(path.join(directory, 'errors.log'), 'utf8'), /Window smoke error/);
+  await window.getByRole('button', { name: 'Activity', exact: true }).click();
+  await window.getByText('Smoke test error', { exact: false }).waitFor();
+
+  // A destroyed window, however it happened, ends the app cleanly.
+  const exited = new Promise(resolve => app.process().once('exit', resolve));
+  await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].destroy(); });
+  assert.equal(await exited, 0);
+  console.log('Electron smoke test passed: import, OS-encrypted storage, sign-in dialog, rename/remove, settings, mesh and public URL pages, tray, navigation, context isolation, error log, clean exit.');
+} finally { await app.close().catch(() => {}); fs.rmSync(directory, { recursive: true, force: true }); }

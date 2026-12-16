@@ -82,6 +82,30 @@ test('a crashed established engine restarts with session credentials', async t =
   instances[0].send('>STATE:1,CONNECTED,SUCCESS,10.0.0.2,1.2.3.4'); await until(() => vpn.state.status === 'connected'); instances[0].crash(2);
   await until(() => instances.length === 2 && instances[1].commands.some(c => c.includes('correct-horse')));
 });
+test('an engine that exits with an error restarts too', async t => {
+  const { vpn, instances } = fixture(t); await vpn.connect('work', null, engine); await until(() => vpn.session.authenticated);
+  instances[0].send('>STATE:1,CONNECTED,SUCCESS,10.0.0.2,1.2.3.4'); await until(() => vpn.state.status === 'connected'); instances[0].crash(1);
+  await until(() => instances.length === 2 && instances[1].commands.some(c => c.includes('correct-horse')));
+});
+test('declining permission for a restart stops there', async t => {
+  const { vpn, instances } = fixture(t); await vpn.connect('work', null, engine); await until(() => vpn.session.authenticated);
+  instances[0].send('>STATE:1,CONNECTED,SUCCESS,10.0.0.2,1.2.3.4'); await until(() => vpn.state.status === 'connected'); instances[0].crash(1);
+  await until(() => instances.length === 2);
+  instances[1].stderr.write('execution error: User canceled. (-128)');
+  await until(() => vpn.state.status === 'error');
+  assert.match(vpn.state.message, /declined/);
+  await new Promise(resolve => setTimeout(resolve, 120));
+  assert.equal(instances.length, 2);
+});
+test('an engine that ends cleanly by itself is reported, with nothing left showing as connected', async t => {
+  const { vpn, instances } = fixture(t); vpn.store.data.settings.autoReconnect = false;
+  await vpn.connect('work', null, engine); await until(() => vpn.session.authenticated);
+  instances[0].send('>STATE:1,CONNECTED,SUCCESS,10.0.0.2,1.2.3.4'); await until(() => vpn.state.status === 'connected');
+  instances[0].crash(0);
+  await until(() => vpn.state.status === 'error');
+  assert.match(vpn.state.message, /stopped/);
+  assert.equal(vpn.state.connectedAt, null); assert.equal(vpn.state.localIp, null); assert.equal(vpn.state.remoteIp, null);
+});
 test('an impersonated engine cannot obtain VPN credentials without independent proof', async t => {
   const { vpn, instances } = fixture(t, { rogue: true, timeout: 60 }); await vpn.connect('work', null, engine);
   await until(() => vpn.state.status === 'error'); assert.equal(instances[0].commands.some(c => c.includes('correct-horse')), false);

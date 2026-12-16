@@ -5,6 +5,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { parseTarget } from './mesh.mjs';
+import { friendlyError } from './errors.mjs';
 
 const execute = promisify(execFile);
 const clean = value => String(value).replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 300);
@@ -16,7 +17,7 @@ export const TOOLS = {
   cloudflared: {
     label: 'Cloudflare', versionArgs: ['--version'], version: /cloudflared version (\S+)/,
     args: target => ['tunnel', '--no-autoupdate', '--url', target.url, '--http-host-header', target.address],
-    url: line => line.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/)?.[0],
+    url: line => line.match(/https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/)?.[0],
     error: line => line.match(/\bERR\s+(.+)/)?.[1]
   },
   ngrok: {
@@ -66,8 +67,8 @@ function eachLine(stream, callback) {
 }
 
 export class Tunnels extends EventEmitter {
-  constructor({ getMesh, detect = detectTool, spawnProcess = spawn, log = () => {}, startTimeout = 60000 }) {
-    super(); Object.assign(this, { getMesh, detect, spawnProcess, log, startTimeout });
+  constructor({ getMesh, detect = detectTool, spawnProcess = spawn, sharedRelay = '', log = () => {}, startTimeout = 60000 }) {
+    super(); Object.assign(this, { getMesh, detect, spawnProcess, sharedRelay, log, startTimeout });
     this.list = []; this.tools = { cloudflared: { available: false, path: '', version: null }, ngrok: { available: false, path: '', version: null } };
   }
   async refresh() {
@@ -76,7 +77,7 @@ export class Tunnels extends EventEmitter {
   }
   snapshot() {
     const mesh = this.getMesh();
-    const relay = mesh?.relay.status !== 'connected' ? { available: false, reason: 'Connect a relay in Device mesh to use your own domain.' } : !mesh.relay.publicTunnels ? { available: false, reason: 'Your relay has no public domain. Set DROPO_PUBLIC_DOMAIN on the relay.' } : { available: true, reason: '' };
+    const relay = mesh?.relay.status !== 'connected' ? { available: false, reason: 'Connect a relay in Device mesh to use your own domain.' } : !mesh.relay.publicTunnels ? { available: false, reason: mesh.relayURL === this.sharedRelay ? 'The DropoVPN relay connects devices but doesn’t serve public URLs. Use Cloudflare or ngrok, or run your own relay.' : 'Your relay has no public domain. Set DROPO_PUBLIC_DOMAIN on the relay.' } : { available: true, reason: '' };
     return {
       tools: { relay, cloudflared: { ...this.tools.cloudflared }, ngrok: { ...this.tools.ngrok } },
       list: this.list.map(({ id, provider, target, url, status, message, startedAt }) => {
@@ -92,8 +93,11 @@ export class Tunnels extends EventEmitter {
     const target = parseTarget(value);
     if (target.protocol !== 'http') throw new Error('Public URLs carry web traffic. Use an http:// address.');
     if (typeof name !== 'string' || (name && (provider !== 'relay' || !NAME.test(name)))) throw new Error('Names use 1 to 40 lowercase letters, numbers and dashes.');
-    if (this.list.filter(item => item.status !== 'error').length >= 8) throw new Error('Stop a public URL before starting another.');
-    const tunnel = { id: randomBytes(8).toString('hex'), provider, target: `http://${target.address}`, url: null, status: 'starting', message: '', startedAt: new Date().toISOString(), process: null, stopping: false };
+    // What the screen shows, because a relay URL that ended stays listed as online here.
+    const live = new Set(this.snapshot().list.filter(item => item.status !== 'error').map(item => item.id));
+    if (live.size >= 8) throw new Error('Stop a public URL before starting another.');
+    if (name && this.list.some(item => item.provider === 'relay' && item.name === name && live.has(item.id))) throw new Error('That name is already in use.');
+    const tunnel = { id: randomBytes(8).toString('hex'), provider, name, target: `http://${target.address}`, url: null, status: 'starting', message: '', startedAt: new Date().toISOString(), process: null, stopping: false };
     if (provider === 'relay') {
       const mesh = this.getMesh();
       if (!mesh) throw new Error('Set up Device mesh with a relay first.');
@@ -114,7 +118,7 @@ export class Tunnels extends EventEmitter {
   launch(tunnel, tool, definition, target) {
     let lastError = '', child;
     try { child = this.spawnProcess(tool.path, definition.args(target), { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
-    catch (error) { this.fail(tunnel, `Could not start ${definition.label}: ${error.message}`); return; }
+    catch (error) { this.fail(tunnel, `Could not start ${definition.label}: ${friendlyError(error)}`); return; }
     tunnel.process = child;
     const timer = setTimeout(() => { if (tunnel.status === 'starting') { this.fail(tunnel, lastError || `${definition.label} did not report a public address. Check your internet connection.`); child.kill(); } }, this.startTimeout);
     const line = text => {
@@ -126,7 +130,7 @@ export class Tunnels extends EventEmitter {
       }
     };
     eachLine(child.stdout, line); eachLine(child.stderr, line);
-    child.on('error', error => { clearTimeout(timer); this.fail(tunnel, `Could not start ${definition.label}: ${error.message}`); });
+    child.on('error', error => { clearTimeout(timer); this.fail(tunnel, `Could not start ${definition.label}: ${friendlyError(error)}`); });
     child.on('close', () => {
       clearTimeout(timer);
       if (!tunnel.stopping && tunnel.status !== 'error') this.fail(tunnel, lastError || (tunnel.status === 'online' ? `${definition.label} stopped unexpectedly.` : `${definition.label} exited before creating a public URL.`));

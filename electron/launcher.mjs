@@ -1,3 +1,4 @@
+import { APPLE_ENV } from './addresses.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -54,7 +55,7 @@ export function launchOpenVPN({ binary, config, port, token, platform = process.
     }).join('\n');
     const script = `set -eu\numask 077\nruntime=$(/usr/bin/mktemp -d /private/var/run/dropovpn.XXXXXX)\ncleanup() { if [ -f "$runtime/dns-device" ]; then dev=$(/bin/cat "$runtime/dns-device") script_type=down "$runtime/dns.sh" >/dev/null 2>&1 || true; fi; /bin/rm -rf "$runtime"; }\ntrap cleanup EXIT\n${copy}\n/bin/chmod 700 "$runtime/dns.sh"\ncd "$runtime"\n${shellQuote(binary)} --config profile.ovpn ${args.map(shellQuote).join(' ')} --script-security 2 --up "$runtime/dns.sh" --down "$runtime/dns.sh" --down-pre --up-restart >/dev/null 2>&1`;
     const apple = `with timeout of 2147483647 seconds\ndo shell script ${JSON.stringify(script)} with administrator privileges with prompt "DropoVPN needs permission to create a VPN tunnel."\nend timeout`;
-    child = spawn('/usr/bin/osascript', ['-'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    child = spawn('/usr/bin/osascript', ['-'], { stdio: ['pipe', 'pipe', 'pipe'], env: APPLE_ENV });
     child.stdin.on('error', () => {});
     child.stdin.end(apple);
   } else {

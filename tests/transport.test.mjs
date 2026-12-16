@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import { createHash, randomBytes } from 'node:crypto';
-import { acceptWebSocket, connectWebSocket } from '../electron/websocket.mjs';
+import { EventEmitter } from 'node:events';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { WebSocketConnection, acceptWebSocket, connectWebSocket } from '../electron/websocket.mjs';
 import { Mux } from '../electron/mux.mjs';
-import { SecureChannel, createInvite, discoveryPacket, meshKeys, parseInvite, readDiscovery } from '../electron/meshcrypto.mjs';
+import { OUTDATED, SecureChannel, createIdentity, createInvite, discoveryPacket, meshKeys, openIdentity, parseInvite, readDiscovery } from '../electron/meshcrypto.mjs';
 
 const sha = buffer => createHash('sha256').update(buffer).digest('hex');
 async function until(predicate, ms = 3000) { const start = Date.now(); while (!predicate()) { if (Date.now() - start > ms) throw new Error('Timed out waiting for condition'); await new Promise(resolve => setTimeout(resolve, 5)); } }
@@ -24,15 +25,49 @@ function echoServer(t) {
 test('WebSocket server interoperates with the Node.js WebSocket client', async t => {
   const port = await echoServer(t);
   const client = new WebSocket(`ws://127.0.0.1:${port}/`); client.binaryType = 'arraybuffer';
+  t.after(() => client.close()); // An open connection would keep this file running after a failure.
   const messages = [];
   client.onmessage = event => messages.push(event.data);
   await new Promise((resolve, reject) => { client.onopen = resolve; client.onerror = reject; });
   const large = randomBytes(300 * 1024);
   client.send('hello'); client.send(large);
-  await until(() => messages.length === 2);
+  await until(() => messages.length === 2, 10000);
   assert.equal(messages[0], 'echo:hello');
   assert.equal(sha(Buffer.from(messages[1])), sha(large));
   client.close();
+});
+
+test('WebSocket messages survive being cut at any point on the way in', async () => {
+  const frame = (payload, masked) => {
+    const size = payload.length, length = size < 126 ? [size] : size < 65536 ? [126, size >> 8, size & 255] : [127, 0, 0, 0, 0, size >>> 24, (size >>> 16) & 255, (size >>> 8) & 255, size & 255];
+    const key = masked ? randomBytes(4) : Buffer.alloc(0), body = Buffer.from(payload);
+    if (masked) for (let index = 0; index < size; index++) body[index] ^= key[index & 3];
+    return Buffer.concat([Buffer.from([0x82, (masked ? 0x80 : 0) | length[0], ...length.slice(1)]), key, body]);
+  };
+  const socket = () => Object.assign(new EventEmitter(), { write: () => true, destroy() {}, end() {}, writableLength: 0 });
+  const received = (client, stream, cuts, head = Buffer.alloc(0)) => {
+    const wire = socket(), ws = new WebSocketConnection(wire, { client, head }), messages = [];
+    ws.on('message', data => messages.push(data)); clearInterval(ws.timer);
+    let from = 0; for (const cut of [...cuts, stream.length]) { wire.emit('data', stream.subarray(from, cut)); from = cut; }
+    return messages;
+  };
+  for (const client of [false, true]) for (const size of [0, 1, 125, 126, 300, 65535, 65536, 70000]) {
+    const first = randomBytes(size), second = randomBytes(7), stream = Buffer.concat([frame(first, !client), frame(second, !client)]);
+    const edges = [...Array(Math.min(stream.length, 32)).keys(), ...Array.from({ length: 32 }, (_, index) => stream.length - index - 1)].filter(cut => cut > 0);
+    for (const cut of size < 400 ? [...Array(stream.length).keys()] : edges) {
+      const messages = received(client, stream, [cut]);
+      assert.equal(messages.length, 2, `${size} bytes cut at ${cut}`);
+      assert.ok(messages[0].equals(first) && messages[1].equals(second), `${size} bytes cut at ${cut}`);
+    }
+    // One byte at a time, the worst a slow network can do.
+    if (size < 400) assert.equal(received(client, stream, [...Array(stream.length).keys()]).length, 2);
+  }
+  // Bytes that came in with the handshake are followed by the rest, in order.
+  const payload = randomBytes(40), stream = frame(payload, true), wire = socket(), ws = new WebSocketConnection(wire, { head: stream.subarray(0, 7) }), messages = [];
+  ws.on('message', data => messages.push(data)); clearInterval(ws.timer);
+  wire.emit('data', stream.subarray(7));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(messages.length, 1); assert.ok(messages[0].equals(payload));
 });
 
 test('WebSocket client reassembles fragments, answers pings, and enforces message limits', async t => {
@@ -142,18 +177,19 @@ test('invites round-trip and reject tampering', () => {
   assert.throws(() => parseInvite('hello'), /not valid/);
 });
 
-function handshake(initiatorKeys, responderKeys) {
-  const ids = [randomBytes(16).toString('hex'), randomBytes(16).toString('hex')];
+const device = () => openIdentity(createIdentity());
+function handshake(initiatorKeys, responderKeys, identities = [device(), device()]) {
+  const ids = identities.map(identity => identity.deviceId);
   const wire = [];
   let a, b;
-  a = new SecureChannel({ keys: initiatorKeys, deviceId: ids[0], initiator: true, send: message => { wire.push(Buffer.from(message)); setImmediate(() => b.receive(message)); } });
-  b = new SecureChannel({ keys: responderKeys, deviceId: ids[1], initiator: false, send: message => setImmediate(() => a.receive(message)) });
-  return { a, b, ids, wire };
+  a = new SecureChannel({ keys: initiatorKeys, identity: identities[0], initiator: true, send: message => { wire.push(Buffer.from(message)); setImmediate(() => b.receive(message)); } });
+  b = new SecureChannel({ keys: responderKeys, identity: identities[1], initiator: false, send: message => setImmediate(() => a.receive(message)) });
+  return { a, b, ids, wire, identities };
 }
 
 test('secure channels authenticate the mesh, encrypt records, and reject replays', async () => {
   const keys = meshKeys(randomBytes(32));
-  const { a, b, ids, wire } = handshake(keys, keys);
+  const { a, b, ids, wire, identities } = handshake(keys, keys);
   const records = [];
   let opened = 0; a.on('open', () => { opened++; a.write(Buffer.from('catalog from initiator')); }); b.on('open', () => opened++);
   b.on('record', record => records.push(record.toString()));
@@ -162,18 +198,58 @@ test('secure channels authenticate the mesh, encrypt records, and reject replays
   assert.equal(a.peerId, ids[1]); assert.equal(b.peerId, ids[0]);
   assert.deepEqual(records, ['catalog from initiator']);
   assert.equal(wire.some(message => message.includes(Buffer.from('catalog from initiator'))), false);
+  assert.equal(wire.some(message => message.includes(identities[0].publicKey)), false);
 
   // A replayed first message gets a response but never opens a session.
-  const replay = new SecureChannel({ keys, deviceId: randomBytes(16).toString('hex'), initiator: false, send: () => {}, timeout: 50 });
+  const sent = [], replay = new SecureChannel({ keys, identity: device(), initiator: false, send: message => sent.push(message), timeout: 50 });
   let replayOpened = false; replay.on('open', () => { replayOpened = true; });
   replay.receive(wire[0]); replay.receive(wire[1]);
   await until(() => replay.closed);
-  assert.equal(replayOpened, false);
+  assert.equal(replayOpened, false); assert.equal(sent.length, 1);
 
   // Tampering with a record closes the channel.
   const closed = new Promise(resolve => b.on('close', resolve));
   const record = wire.at(-1); record[5] ^= 1; b.receive(record);
   assert.match(await closed, /authentication/);
+});
+
+test('a mesh member can’t pass as another device', async () => {
+  const keys = meshKeys(randomBytes(32)), victim = device(), member = device();
+  const claimed = { ...member, deviceId: victim.deviceId }, borrowed = { ...claimed, publicKey: victim.publicKey };
+  for (const forged of [claimed, borrowed]) for (const initiator of [true, false]) {
+    const { a, b } = handshake(keys, keys, initiator ? [forged, device()] : [device(), forged]), honest = initiator ? b : a;
+    let opened = false, reason; honest.on('open', () => { opened = true; }); honest.on('close', message => { reason = message; });
+    a.start();
+    await until(() => honest.closed);
+    assert.match(reason, /could not prove/); assert.equal(opened, false);
+    a.close(); b.close();
+  }
+});
+
+test('a real proof from one session doesn’t work in another', async () => {
+  // A member accepts a connection from one device, then replays that device's proof to a third.
+  const keys = meshKeys(randomBytes(32)), honest = device(), member = device(), target = device();
+  let proof, listener, forged, attacked;
+  const dialer = new SecureChannel({ keys, identity: honest, initiator: true, send: message => setImmediate(() => listener.receive(message)) });
+  listener = new SecureChannel({ keys, identity: member, initiator: false, send: message => setImmediate(() => dialer.receive(message)) });
+  listener.admit = plain => { proof = Buffer.from(plain); };
+  dialer.start();
+  await until(() => proof);
+  forged = new SecureChannel({ keys, identity: { ...member, deviceId: honest.deviceId }, initiator: true, send: message => setImmediate(() => attacked.receive(message)) });
+  forged.proof = () => proof;
+  attacked = new SecureChannel({ keys, identity: target, initiator: false, send: message => setImmediate(() => forged.receive(message)) });
+  let reason; attacked.on('close', message => { reason = message; });
+  forged.start();
+  await until(() => attacked.closed);
+  assert.match(reason, /could not prove/);
+  for (const channel of [dialer, listener, forged]) channel.close();
+});
+
+test('a device on the old handshake is told apart from a stranger', async () => {
+  const keys = meshKeys(randomBytes(32)), hello = Buffer.concat([Buffer.from([1, 1]), randomBytes(64)]);
+  const reason = mac => new Promise(resolve => { const channel = new SecureChannel({ keys, identity: device(), initiator: false, send: () => {} }); channel.on('close', resolve); channel.receive(Buffer.concat([hello, mac])); });
+  assert.equal(await reason(createHmac('sha256', keys.auth).update(hello).digest()), OUTDATED);
+  assert.match(await reason(randomBytes(32)), /not part of your mesh/);
 });
 
 test('devices with a different mesh key cannot complete a handshake', async () => {
