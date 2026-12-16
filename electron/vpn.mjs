@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import { randomBytes } from 'node:crypto';
+import { friendlyError } from './errors.mjs';
 import { launchOpenVPN } from './launcher.mjs';
 import { normalizeProfile } from './profile.mjs';
 import { parseLine, quoteManagement, safeLog } from './protocol.mjs';
@@ -21,7 +22,7 @@ export class VPN extends EventEmitter {
   }
   async connect(id, supplied, engine, retry = false) {
     if (this.session) throw new Error('Disconnect the current session first.');
-    if (!engine.available) throw new Error('Run the DropoVPN installer again to restore the included OpenVPN engine, then check it in Settings.');
+    if (!engine.available) throw new Error('The OpenVPN engine is missing. Reinstall DropoVPN to restore it, then check it in Settings.');
     const profile = this.store.profile(id);
     // Revalidate decrypted data before it ever crosses the privilege boundary.
     const proof = randomBytes(32).toString('hex');
@@ -42,15 +43,18 @@ export class VPN extends EventEmitter {
       session.child.on('error', () => this.fail(session, 'The OpenVPN process could not be started. Check your engine installation.'));
       session.child.on('close', code => {
         if (this.session !== session) return;
-        if (!session.stopped && session.hadConnection && this.store.data.settings.autoReconnect && code !== 1223 && code !== 1) { this.restart(session); return; }
-        if (!session.stopped && code !== 0) this.update({ status: 'error', message: session.hadConnection ? 'The VPN process stopped. Connect again to restart it.' : 'OpenVPN could not start or administrator permission was declined. Check the profile and engine installation.' });
+        if (!session.stopped && session.hadConnection && this.store.data.settings.autoReconnect && code !== 1223) { this.restart(session); return; }
+        if (!session.stopped) {
+          this.update({ status: 'error', connectedAt: null, localIp: null, remoteIp: null, message: session.hadConnection ? 'The VPN process stopped. Connect again to restart it.' : 'OpenVPN could not start or administrator permission was declined. Check the profile and engine installation.' });
+          this.log(this.state.message, 'error');
+        }
         this.finish(session);
       });
       session.child.stderr?.on('data', bytes => { if (String(bytes).includes('User canceled')) this.fail(session, 'Administrator permission was declined.'); });
       // Drain output; only sanitized management logs reach the UI.
       session.child.stdout?.resume();
       session.timer = setTimeout(() => this.fail(session, 'OpenVPN did not establish its control connection. Retry and approve the system prompt.'), this.startupTimeout);
-    } catch (error) { this.fail(session, error.message); }
+    } catch (error) { this.fail(session, friendlyError(error)); }
   }
   accept(session, socket, token, proof) {
     session.sockets.add(socket); socket.setEncoding('utf8'); socket.setTimeout(10000, () => socket.destroy());
@@ -214,7 +218,7 @@ export class VPN extends EventEmitter {
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       if (!this.store.data.settings.autoReconnect) { this.update(idle()); return; }
-      this.connect(id, credentials, engine, true).catch(error => this.update({ status: 'error', message: error.message }));
+      this.connect(id, credentials, engine, true).catch(error => { const message = friendlyError(error); this.update({ status: 'error', message }); this.log(message, 'error'); });
     }, delay);
   }
   resume() {

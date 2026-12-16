@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
+import { Writable } from 'node:stream';
 import { MAC_INSTALLER, Updater, bundleOf, compareVersions, pickRelease, verifiedChecksums } from '../electron/updater.mjs';
 
 const keys = generateKeyPairSync('ed25519');
@@ -90,6 +91,31 @@ test('discards a download that does not match its signed checksum', async t => {
   await updater.check(); await updater.download();
   assert.equal(updater.state.status, 'error'); assert.match(updater.state.message, /did not match its signed checksum/);
   assert.equal(fs.existsSync(path.join(directory, '0.4.1')), false);
+});
+
+test('a disk that fills up during a download fails the update instead of the app', async t => {
+  const directory = temporary(t);
+  const url = await feed(t, { files: { 'DropoVPN-0.4.1-win-x64.exe': randomBytes(300 * 1024) } });
+  const updater = new Updater({ version: '0.4.0', publicKey, directory, feed: url, platform: 'win32', arch: 'x64' });
+  await updater.check();
+  t.mock.method(fs, 'createWriteStream', () => new Writable({ write(_chunk, _encoding, callback) { callback(Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })); } }));
+  await updater.download();
+  assert.equal(updater.state.status, 'error'); assert.match(updater.state.message, /out of disk space/);
+  assert.equal(updater.busy, null);
+  assert.equal(fs.existsSync(path.join(directory, '0.4.1')), false);
+});
+
+test('a folder that can’t be cleaned up doesn’t leave the update stuck downloading', async t => {
+  const directory = temporary(t);
+  const url = await feed(t, { files: { 'DropoVPN-0.4.1-win-x64.exe': randomBytes(300 * 1024) } });
+  const updater = new Updater({ version: '0.4.0', publicKey, directory, feed: url, platform: 'win32', arch: 'x64' });
+  await updater.check();
+  t.mock.method(fs, 'createWriteStream', () => new Writable({ write(_chunk, _encoding, callback) { callback(new Error('The disk went away.')); } }));
+  const remove = fs.rmSync, removal = t.mock.method(fs, 'rmSync', (target, options) => { if (String(target).includes('0.4.1')) throw new Error('EBUSY'); return remove(target, options); });
+  await updater.download();
+  removal.mock.restore();
+  assert.equal(updater.state.status, 'error'); assert.match(updater.state.message, /disk went away/);
+  assert.equal(updater.busy, null);
 });
 
 test('refuses releases signed with a different key and insecure update addresses', async t => {

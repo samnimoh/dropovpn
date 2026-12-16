@@ -4,10 +4,12 @@ export type Update = { status: 'idle' | 'checking' | 'current' | 'available' | '
 export type Connection = { status: 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'credentials-required' | 'disconnecting' | 'error'; profileId: string | null; connectedAt: string | null; localIp: string | null; remoteIp: string | null; received: number; sent: number; reconnects: number; message: string; prompt: string | null };
 export type Engine = { available: boolean; path: string; version: string | null; bundled?: boolean };
 export type Protocol = 'http' | 'https' | 'tcp';
-export type SharedService = { id: string; name: string; host: string; port: number; protocol: Protocol };
-export type PeerService = { id: string; name: string; port: number; protocol: Protocol; localPort: number | null; error: string };
+export type SharedService = { id: string; name: string; host: string; port: number; protocol: Protocol; path?: string };
+export type PeerService = { id: string; name: string; port: number; protocol: Protocol; path: string; localPort: number | null; error: string; realAddress: string | null; realNote: string; realAsk: string | null; realChosen: string | null };
 export type Peer = { id: string; name: string; platform: string; online: boolean; reconnecting: boolean; path: 'direct' | 'relay' | null; lastSeen: string | null; services: PeerService[] };
-export type Mesh = { configured: boolean; enabled: boolean; deviceName: string; lanDiscovery: boolean; relayURL: string; defaultRelayURL: string; hasRelayToken: boolean; services: SharedService[]; port: number | null; listenError: string; relay: { status: 'off' | 'connecting' | 'connected' | 'error'; message: string; publicTunnels: boolean }; peers: Peer[] };
+export type SameAddresses = { enabled: boolean; status: 'off' | 'idle' | 'waiting' | 'ready' | 'declined' | 'failed'; message: string };
+export type ChosenAddress = { peerId: string; ip: string; name: string };
+export type Mesh = { configured: boolean; enabled: boolean; deviceName: string; meshIP: string; lanDiscovery: boolean; sameAddresses: SameAddresses; approved: ChosenAddress[]; outdated: boolean; relayURL: string; defaultRelayURL: string; hasRelayToken: boolean; services: SharedService[]; port: number | null; listenError: string; relay: { status: 'off' | 'connecting' | 'connected' | 'error'; message: string; publicTunnels: boolean }; peers: Peer[] };
 export type Provider = 'cloudflared' | 'ngrok' | 'relay';
 export type Tool = { available: boolean; path?: string; version?: string | null; reason?: string };
 export type Tunnel = { id: string; provider: Provider; target: string; url: string | null; status: 'starting' | 'online' | 'reconnecting' | 'error'; message: string; startedAt: string };
@@ -19,8 +21,8 @@ export type API = {
   credentials(value: { username: string; password: string; remember: boolean; privateKey: boolean }): Promise<void>;
   settings(value: Partial<Settings>): Promise<void>; checkEngine(): Promise<Engine>; selectEngine(): Promise<void>; help(): Promise<void>; clearLogs(): Promise<void>;
   meshCreate(): Promise<void>; meshJoin(invite: string): Promise<void>; meshLeave(): Promise<void>; meshInvite(): Promise<void>;
-  meshSettings(value: { enabled?: boolean; deviceName?: string; lanDiscovery?: boolean; relayURL?: string; relayToken?: string }): Promise<void>;
-  meshShare(value: { target: string; name: string }): Promise<void>; meshUnshare(id: string): Promise<void>; meshDetect(): Promise<number[]>;
+  meshSettings(value: { enabled?: boolean; deviceName?: string; lanDiscovery?: boolean; sameAddresses?: boolean; relayURL?: string; relayToken?: string }): Promise<void>;
+  meshShare(value: { target: string; name: string }): Promise<void>; meshUnshare(id: string): Promise<void>; meshDetect(): Promise<number[] | null>; meshAddress(value: { peerId: string; ip: string; open: boolean }): Promise<void>; reportError(message: string): Promise<void>; meshAddressesRetry(): Promise<void>;
   tunnelStart(value: { provider: Provider; target: string; name?: string }): Promise<string>; tunnelStop(id: string): Promise<void>; tunnelTools(): Promise<void>;
   openLink(url: string): Promise<void>; copyLink(url: string): Promise<void>;
   updateCheck(): Promise<void>; updateDownload(): Promise<void>; updateInstall(): Promise<void>; updateDismiss(): Promise<void>; updateResultDismiss(): Promise<void>; updateNotes(): Promise<void>;

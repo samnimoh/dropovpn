@@ -1,11 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { EventEmitter, once } from 'node:events';
+import { EventEmitter } from 'node:events';
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
+import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
+import { friendlyError } from './errors.mjs';
 
 const execute = promisify(execFile);
+const UNREADABLE = 'The update server sent something DropoVPN can’t read.';
 export const FEED = 'https://api.github.com/repos/samnimoh/dropovpn/releases?per_page=20';
 const VERSION = /^v?(\d+)\.(\d+)\.(\d+)$/;
 const psQuote = value => "'" + value.replaceAll("'", "''") + "'";
@@ -124,7 +127,7 @@ export class Updater extends EventEmitter {
         this.update({ status: 'available', version: release.version, notes: release.notes, progress: 0, checkedAt: new Date().toISOString(), manual: !!bundle && !bundle.writable });
         if (!manual) this.log(`DropoVPN ${release.version} is available.`);
       } catch (error) {
-        this.update({ status: manual ? 'error' : 'idle', message: manual ? `Couldn’t check for updates: ${error.message}` : '', checkedAt: new Date().toISOString() });
+        this.update({ status: manual ? 'error' : 'idle', message: manual ? `Couldn’t check for updates: ${friendlyError(error, UNREADABLE)}` : '', checkedAt: new Date().toISOString() });
       } finally { this.busy = null; }
       return this.state;
     })();
@@ -133,7 +136,7 @@ export class Updater extends EventEmitter {
   download() {
     if (this.busy) return this.busy;
     if (!this.release || !['available', 'error'].includes(this.state.status)) return Promise.reject(new Error('There is no update to download.'));
-    const release = this.release;
+    const release = this.release, updater = this;
     this.update({ status: 'downloading', progress: 0, message: '' });
     this.busy = (async () => {
       const folder = path.join(this.directory, release.version);
@@ -145,21 +148,24 @@ export class Updater extends EventEmitter {
         const file = path.join(folder, release.asset.name);
         // Installers are about 130 MB; allow slow connections plenty of time.
         const response = await this.request(release.asset.url, { timeout: 60 * 60 * 1000 });
-        const total = Number(response.headers.get('content-length')) || 0, hash = createHash('sha256'), output = fs.createWriteStream(file, { mode: 0o600 });
+        const total = Number(response.headers.get('content-length')) || 0, hash = createHash('sha256');
         let received = 0, reported = 0;
-        for await (const chunk of response.body) {
-          hash.update(chunk); received += chunk.length;
-          if (!output.write(chunk)) await once(output, 'drain');
-          if (total && received / total - reported >= 0.01) { reported = received / total; this.update({ progress: Math.min(1, reported) }); }
-        }
-        output.end(); await once(output, 'close');
+        // A pipeline carries a write failure, such as a full disk, back here.
+        await pipeline(response.body, async function* (source) {
+          for await (const chunk of source) {
+            hash.update(chunk); received += chunk.length;
+            if (total && received / total - reported >= 0.01) { reported = received / total; updater.update({ progress: Math.min(1, reported) }); }
+            yield chunk;
+          }
+        }, fs.createWriteStream(file, { mode: 0o600 }));
         if (hash.digest('hex') !== expected) throw new Error('The download did not match its signed checksum, so it was discarded.');
         this.prepared = { version: release.version, file, app: this.platform === 'darwin' ? await this.unpack(file, folder, release.version) : null };
         this.update({ status: 'ready', progress: 1 });
         this.log(`DropoVPN ${release.version} is downloaded and verified.`);
       } catch (error) {
-        fs.rmSync(folder, { recursive: true, force: true });
-        this.update({ status: 'error', progress: 0, message: `The update couldn’t be downloaded: ${error.message}` });
+        // The next download clears this folder too, so a locked file can't get in the way.
+        try { fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 }); } catch { /* Left for the next download. */ }
+        this.update({ status: 'error', progress: 0, message: `The update couldn’t be downloaded: ${friendlyError(error, UNREADABLE)}` });
         this.log(`Update failed: ${error.message}`, 'warning');
       } finally { this.busy = null; }
       return this.state;

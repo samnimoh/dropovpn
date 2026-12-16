@@ -1,4 +1,5 @@
 *
 !electron/websocket.mjs
 !electron/mux.mjs
+!electron/meshcrypto.mjs
 !relay/server.mjs

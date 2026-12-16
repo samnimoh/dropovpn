@@ -6,6 +6,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { acceptWebSocket } from '../electron/websocket.mjs';
 import { Mux, splice } from '../electron/mux.mjs';
+import { provesToRelay } from '../electron/meshcrypto.mjs';
 
 // The DropoVPN relay connects mesh devices that cannot reach each other
 // directly and serves public URLs on a domain you control. Mesh traffic is
@@ -57,7 +58,8 @@ export function createRelay({ token, publicDomain = '', publicScheme = 'https', 
     response.end(home ? 'DropoVPN relay is running.\n' : domain && host.endsWith('.' + domain) ? 'This public URL is not active right now.\n' : 'Not found.\n');
   }
   function unavailable(response) {
-    response.writeHead(502, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+    // The reason is explicit because a rejected reply's reason stays on the response.
+    response.writeHead(502, 'Bad Gateway', { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
     response.end('The device sharing this URL is not reachable right now.\n');
   }
   function proxy(tunnel, incoming, response) {
@@ -72,7 +74,11 @@ export function createRelay({ token, publicDomain = '', publicScheme = 'https', 
     upstream.on('response', answer => {
       const out = {};
       for (const [key, value] of Object.entries(answer.headers)) if (!HOP.has(key)) out[key] = value;
-      response.writeHead(answer.statusCode, answer.statusMessage, out); answer.pipe(response);
+      // A local app's reply can't be trusted to be valid HTTP, and an error here
+      // would take down the relay for every device on it.
+      try { response.writeHead(answer.statusCode, answer.statusMessage, out); } catch { answer.destroy(); unavailable(response); return; }
+      answer.pipe(response);
+      answer.on('close', () => { if (!answer.complete) response.destroy(); });
     });
     upstream.on('error', () => { if (!response.headersSent) unavailable(response); else response.destroy(); });
     response.on('close', () => upstream.destroy());
@@ -90,12 +96,21 @@ export function createRelay({ token, publicDomain = '', publicScheme = 'https', 
     if (!agentPath) return reply(socket, '404 Not Found');
     const mesh = String(incoming.headers['x-dropovpn-mesh'] || ''), device = String(incoming.headers['x-dropovpn-device'] || '');
     if (!authorized(incoming) || !/^[a-f0-9]{32}$/.test(mesh) || !/^[a-f0-9]{32}$/.test(device)) return reply(socket, '401 Unauthorized');
-    const address = clientOf(incoming);
-    if ((!meshes.get(mesh)?.has(device) && (meshes.get(mesh)?.size || 0) >= maxDevices) || agents >= maxAgents || (addresses.get(address) || 0) >= maxPerAddress) return reply(socket, '429 Too Many Requests');
+    // Device ids are no secret inside a mesh. A device that proves its own can't be
+    // pushed off by one that can't; apps too old to prove it still connect as before.
+    const proven = provesToRelay(String(incoming.headers['x-dropovpn-proof'] || ''), mesh, device);
+    const members = meshes.get(mesh);
+    if (members?.get(device)?.proven && !proven) return reply(socket, '409 Conflict');
+    const address = clientOf(incoming), full = !members?.has(device) && (members?.size || 0) >= maxDevices;
+    // Nor can ids that prove nothing fill a mesh to keep it out.
+    const spare = full && proven && [...members.values()].find(agent => !agent.proven);
+    if ((full && !spare) || agents >= maxAgents || (addresses.get(address) || 0) >= maxPerAddress) return reply(socket, '429 Too Many Requests');
     const ws = acceptWebSocket(incoming, socket, head, { maxMessage: 512 * 1024 });
     // Newer apps describe themselves, which helps diagnose a device that keeps dropping.
     const client = String(incoming.headers['x-dropovpn-client'] || '').replace(/[^\w .:/-]/g, '').slice(0, 40);
-    if (ws) join(mesh, device, ws, address, client);
+    if (!ws) return;
+    if (spare) { spare.ws.close(4429, 'Replaced by a device that proved its id.'); leave(spare, true); }
+    join(mesh, device, ws, address, client, proven);
   }
   function tunnelUpgrade(tunnel, incoming, socket, head) {
     let stream;
@@ -110,9 +125,9 @@ export function createRelay({ token, publicDomain = '', publicScheme = 'https', 
     if (head.length) stream.write(head);
     splice(socket, stream);
   }
-  function join(mesh, device, ws, address, client = '') {
+  function join(mesh, device, ws, address, client = '', proven = false) {
     const members = meshes.get(mesh) || new Map(); meshes.set(mesh, members);
-    const previous = members.get(device), agent = { mesh, device, ws, address, client, since: Date.now(), tunnels: new Map(), tokens: deviceRate, refilled: Date.now() };
+    const previous = members.get(device), agent = { mesh, device, ws, address, client, proven, since: Date.now(), tunnels: new Map(), tokens: deviceRate, refilled: Date.now() };
     agents++; addresses.set(address, (addresses.get(address) || 0) + 1);
     agent.mux = new Mux({ send: frame => ws.send(Buffer.concat([Buffer.from([TUNNEL]), frame])), initiator: true });
     agent.mux.on('stream', stream => stream.destroy(new Error('Devices cannot open relay streams.')));
@@ -188,7 +203,8 @@ export function createRelay({ token, publicDomain = '', publicScheme = 'https', 
     for (const [host, hold] of reserved) if (hold.until < Date.now()) reserved.delete(host);
     if (!name) do name = randomName(); while (tunnels.has(`${name}.${domain}`) || reserved.has(`${name}.${domain}`));
     const host = `${name}.${domain}`;
-    if ((tunnels.has(host) && tunnels.get(host).agent !== agent) || (reserved.has(host) && reserved.get(host).mesh !== agent.mesh)) return refuse('That name is already in use.');
+    const holder = tunnels.get(host);
+    if ((holder && (holder.agent !== agent || holder.id !== id)) || (reserved.has(host) && reserved.get(host).mesh !== agent.mesh)) return refuse('That name is already in use.');
     reserved.delete(host);
     if (previous && previous !== host) tunnels.delete(previous);
     tunnels.set(host, { agent, id, hostHeader }); agent.tunnels.set(id, host);

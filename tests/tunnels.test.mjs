@@ -27,6 +27,14 @@ test('starts a Cloudflare quick tunnel with the local Host header and reports it
   assert.deepEqual(tunnels.snapshot().list, []);
 });
 
+test('Cloudflare’s own API address is never mistaken for the public URL', async t => {
+  const { spawnProcess } = fake("console.error('ERR failed to request https://api.trycloudflare.com/tunnel'); setTimeout(() => console.error('INF |  https://quiet-river-moon.trycloudflare.com'), 30); setTimeout(() => {}, 5000);");
+  const tunnels = manager(t, { spawnProcess }); await tunnels.refresh();
+  await tunnels.start({ provider: 'cloudflared', target: '5173' });
+  await until(() => tunnels.snapshot().list[0].status === 'online');
+  assert.equal(tunnels.snapshot().list[0].url, 'https://quiet-river-moon.trycloudflare.com');
+});
+
 test('reports ngrok sign-in problems instead of a generic failure', async t => {
   const { calls, spawnProcess } = fake(`console.log(JSON.stringify({ lvl: 'eror', msg: 'session closing', err: 'authentication failed: Usage of ngrok requires a verified account and authtoken.\\n\\nERR_NGROK_4018' })); process.exit(1);`);
   const tunnels = manager(t, { spawnProcess }); await tunnels.refresh();
@@ -68,6 +76,22 @@ test('relay URLs follow the mesh connection state', async t => {
   tunnels.stop(id); assert.deepEqual(mesh.unexposed, [id]);
   mesh.relay.publicTunnels = false;
   assert.match(tunnels.snapshot().tools.relay.reason, /DROPO_PUBLIC_DOMAIN/);
+});
+
+test('a relay URL that ended frees its name and its place in the list', async t => {
+  const mesh = Object.assign(new EventEmitter(), { relay: { status: 'connected', publicTunnels: true }, exposed: new Map() });
+  mesh.expose = async ({ id, name }) => { mesh.exposed.set(id, { url: `https://${name}.tunnels.example.com`, online: true, error: '' }); return mesh.exposed.get(id).url; };
+  mesh.unexpose = id => mesh.exposed.delete(id);
+  const tunnels = manager(t, { getMesh: () => mesh });
+  const started = [];
+  for (let index = 0; index < 8; index++) started.push(await tunnels.start({ provider: 'relay', target: '3000', name: `demo${index}` }));
+  await until(() => tunnels.snapshot().list.every(item => item.status === 'online'));
+  await assert.rejects(tunnels.start({ provider: 'relay', target: '3000', name: 'more' }), /Stop a public URL/);
+  mesh.exposed.clear();
+  assert.ok(tunnels.snapshot().list.every(item => item.status === 'error'));
+  await tunnels.start({ provider: 'relay', target: '3000', name: 'demo0' });
+  await until(() => tunnels.snapshot().list.at(-1).status === 'online');
+  await assert.rejects(tunnels.start({ provider: 'relay', target: '3000', name: 'demo0' }), /already in use/);
 });
 
 test('finds tools on PATH and in standard install locations, never in relative directories', () => {
