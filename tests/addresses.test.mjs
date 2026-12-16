@@ -295,7 +295,8 @@ test('asks once, reports approval and writes the addresses it needs', async t =>
   local.want(['10.1.2.3']);
   assert.deepEqual(listed(local), ['10.1.2.3']);
   assert.equal(launched.length, 1);
-  assert.ok(fs.statSync(local.directory).mode % 0o1000 === 0o700);
+  // Windows has no Unix permission bits; there the folder inherits the user profile's access.
+  if (unix) assert.ok(fs.statSync(local.directory).mode % 0o1000 === 0o700);
   assert.equal(local.want(Array.from({ length: 200 }, (_, index) => `10.0.0.${index + 1}`)), undefined);
   assert.equal(listed(local).length, MAX_ADDRESSES);
   assert.ok(fs.statSync(local.request).size < MAX_ADDRESSES * 16 + 512);

@@ -42,6 +42,9 @@ jobs:
         run: npm run dist:mac -- --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          # electron-builder skips signing on pull requests unless told otherwise.
+          # This signature is ad-hoc and uses no secrets, so pull requests get it too.
+          CSC_FOR_PULL_REQUEST: 'true'
       - if: runner.os == 'Windows'
         run: npm run dist:win -- --publish never
       - if: runner.os == 'macOS'
