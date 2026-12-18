@@ -254,12 +254,12 @@ The pinned downloads are recorded in `build/runtime-lock.json` and `build/window
 
 ## Download website
 
-The static website lives in `website/` and is deployed to Vercel. Installer files are served from the versioned GitHub Release, keeping large binaries out of Git and website deployments.
+The static website lives in `website/` and is served by Cloudflare Workers static assets as the Worker `dropovpn`, with no Worker code. Its settings are in `website/cloudflare.config.ts`, `website/_headers` sets the security headers, and `website/.assetsignore` keeps `.env*`, `.vercel`, `vercel.json` and other local files out of the upload. Installer files are served from the versioned GitHub Release, keeping large binaries out of Git and website deployments.
 
 ```sh
 python3 -m http.server 4178 --directory website
-# Publish using the configured Vercel account:
-vercel --prod --yes --cwd website
+# Publish with the Cloudflare CLI (cf), signed in to the account that owns the Worker:
+cd website && cf deploy .
 ```
 
 To refresh the public screenshots, run `npm run build && node scripts/screenshots.mjs` on macOS. The script launches isolated desktop sessions with synthetic profiles, a mesh on loopback through a local relay, and a stand-in `cloudflared`. It never starts a VPN connection, contacts the shared relay, or creates a public URL.
