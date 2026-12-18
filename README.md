@@ -8,7 +8,7 @@ An open-source desktop app for macOS and Windows that brings three things togeth
 
 The interface uses React and TypeScript; the Electron main process manages OpenVPN, the mesh and credential storage.
 
-**[Visit the download website](https://dropovpn.vercel.app)** · [Download the public preview](https://github.com/samnimoh/dropovpn/releases/tag/v0.5.0) · [Report an issue](https://github.com/samnimoh/dropovpn/issues) · [MIT license](LICENSE)
+**[Visit the download website](https://vpn.samuelnimoh.com)** · [Download the public preview](https://github.com/samnimoh/dropovpn/releases/tag/v0.5.0) · [Report an issue](https://github.com/samnimoh/dropovpn/issues) · [MIT license](LICENSE)
 
 ![DropoVPN connection screen with example profiles, and Device mesh and Public URLs in the sidebar](website/assets/screenshots/connection.png)
 
@@ -25,7 +25,7 @@ The interface uses React and TypeScript; the Electron main process manages OpenV
 
 DropoVPN is a client, not a VPN service. OpenVPN is included: macOS uses the engine inside the app; Windows installs the official OpenVPN engine and signed TAP-Windows6 driver in the same setup flow. Bring a working `.ovpn` profile. There is no kill switch; traffic is not blocked during reconnection.
 
-The device mesh and public URLs work with or without a VPN connection, and need no administrator permission unless you choose to [open addresses at their own IP](#opening-an-address-at-its-own-ip). When your devices can't reach each other directly, the app connects them through the DropoVPN relay at `dropovpn.samuelnimoh.com`. The relay is a background service the app talks to, not a web page; the download website is [dropovpn.vercel.app](https://dropovpn.vercel.app).
+The device mesh and public URLs work with or without a VPN connection, and need no administrator permission unless you choose to [open addresses at their own IP](#opening-an-address-at-its-own-ip). When your devices can't reach each other directly, the app connects them through the DropoVPN relay at `dropovpn.samuelnimoh.com`. The relay is a background service the app talks to, not a web page; the download website is [vpn.samuelnimoh.com](https://vpn.samuelnimoh.com).
 
 ## Screenshots
 
@@ -254,7 +254,7 @@ The pinned downloads are recorded in `build/runtime-lock.json` and `build/window
 
 ## Download website
 
-The static website lives in `website/` and is served by Cloudflare Workers static assets as the Worker `dropovpn`, with no Worker code. Its settings are in `website/cloudflare.config.ts`, `website/_headers` sets the security headers, and `website/.assetsignore` keeps `.env*`, `.vercel`, `vercel.json` and other local files out of the upload. Installer files are served from the versioned GitHub Release, keeping large binaries out of Git and website deployments.
+The static website lives in `website/` and is served at https://vpn.samuelnimoh.com by Cloudflare Workers static assets as the Worker `dropovpn`, with no Worker code. Installed apps up to 0.5.0 open `https://dropovpn.vercel.app/#setup` for Help, so that address must keep redirecting to the website. Its settings are in `website/cloudflare.config.ts`, `website/_headers` sets the security headers, and `website/.assetsignore` keeps `.env*`, `.vercel`, `vercel.json` and other local files out of the upload. Installer files are served from the versioned GitHub Release, keeping large binaries out of Git and website deployments.
 
 ```sh
 python3 -m http.server 4178 --directory website

@@ -278,7 +278,7 @@ async function start() {
     if (!found.available) throw new Error('Select an OpenVPN 2.6 or newer executable named openvpn or openvpn.exe.');
     store.data.settings.enginePath = found.path; store.persist(); engine = found;
   });
-  handle('help', () => shell.openExternal('https://dropovpn.vercel.app/#setup'));
+  handle('help', () => shell.openExternal('https://vpn.samuelnimoh.com/#setup'));
   handle('mesh-create', async () => {
     if (store.data.mesh.encryptedSecret) throw new Error('This device is already in a mesh.');
     // New meshes start on the shared relay, so devices on different networks connect at once.

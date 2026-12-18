@@ -3,6 +3,8 @@
 export default {
   worker: {
     name: "dropovpn",
+    // The download website. dropovpn.samuelnimoh.com is the relay on Fly.io: never attach it here.
+    domains: ["vpn.samuelnimoh.com"],
     compatibilityDate: "2026-12-01",
     assets: {
       htmlHandling: "auto-trailing-slash",
