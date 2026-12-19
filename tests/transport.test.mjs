@@ -194,7 +194,9 @@ test('secure channels authenticate the mesh, encrypt records, and reject replays
   let opened = 0; a.on('open', () => { opened++; a.write(Buffer.from('catalog from initiator')); }); b.on('open', () => opened++);
   b.on('record', record => records.push(record.toString()));
   a.start();
-  await until(() => opened === 2);
+  // The initiator writes from its open handler, and the wire delivers one tick later,
+  // so the record can still be in flight when both sides have opened.
+  await until(() => opened === 2 && records.length > 0);
   assert.equal(a.peerId, ids[1]); assert.equal(b.peerId, ids[0]);
   assert.deepEqual(records, ['catalog from initiator']);
   assert.equal(wire.some(message => message.includes(Buffer.from('catalog from initiator'))), false);
